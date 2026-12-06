@@ -1,21 +1,42 @@
 import os
+import sys
+import json
+import re
+from pathlib import Path
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import (
+    GoogleAPIError,
+    GoogleAuthenticationError,
+    GoogleModelNotFoundError,
+    GoogleRateLimitError,
+)
 
-load_dotenv()
 
+# Loads .env from the exact same folder as simple_tut.py
+env_path = Path(__file__).resolve().parent / ".env"
+load_dotenv(dotenv_path=env_path, override=True)
+
+api_key = (os.getenv("GOOGLE_API_KEY") or "").strip().strip('"').strip("'")
+if not api_key:
+    raise RuntimeError(
+        f"GOOGLE_API_KEY is missing or empty. Set a valid Gemini API key in {env_path}."
+    )
+
+configured_model = (os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite").strip()
 llm = ChatGoogleGenerativeAI(
-    model="gemini-3.5-flash-lite",
-    google_api_key=os.getenv("GOOGLE_API_KEY"),
+    model=configured_model,
+    google_api_key=api_key,
     max_output_tokens=65536,
-    max_retries=2,
+    max_retries=0,
+    response_mime_type="application/json",
 )
 
 # Bind Google Search so the model can actually verify URLs, dates, and mandi/market data
 llm_with_search = llm.bind_tools([{"google_search": {}}])
 
 
-response = llm.invoke("""
+PROMPT = """
 # ROLE
 Act as a Senior South Indian Market Research Analyst, Cultural Intelligence Analyst, Agricultural Economist, and Business Sentiment Analyst.
 
@@ -369,8 +390,89 @@ Conclude the internal analysis by identifying:
 
 Every conclusion must be supported by collected evidence.
 
-Do not reveal private chain-of-thought reasoning. Provide concise, evidence-based explanations, methodology, source citations and final conclusions instead.""")
+Do not reveal private chain-of-thought reasoning. Provide concise, evidence-based explanations, methodology, source citations and final conclusions instead."""
 
-print("Type of response :", type(response).__name__)  # AIMessage
-print("Answer           :", response.content)
+try:
+    response = llm_with_search.invoke(PROMPT)
+except GoogleAuthenticationError as exc:
+    print(
+        f"Authentication failed: GOOGLE_API_KEY in {env_path} was rejected by the Gemini API.\n"
+        "Please generate a valid API key in Google AI Studio (ensure Generative Language API access is enabled) "
+        "and update .env.\n"
+        f"Details: {exc}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+except GoogleModelNotFoundError as exc:
+    response = None
+    fallback_models = ["gemini-3.1-flash-lite", "gemini-3.5-flash"]
+    fallback_error = exc
+    for model_name in fallback_models:
+        try:
+            fallback_llm = ChatGoogleGenerativeAI(
+                model=model_name,
+                google_api_key=api_key,
+                max_output_tokens=65536,
+                max_retries=0,
+                response_mime_type="application/json",
+            )
+            response = fallback_llm.invoke(PROMPT)
+            break
+        except GoogleAPIError as fallback_exc:
+            fallback_error = fallback_exc
+    if response is None:
+        print(
+            "No configured or fallback Gemini model could complete the request.\n"
+            f"Details: {fallback_error}",
+            file=sys.stderr,
+        )
+        sys.exit(3)
+except GoogleRateLimitError as exc:
+    response = None
+    fallback_models = ["gemini-3.1-flash-lite", "gemini-3.5-flash"]
+    fallback_error = exc
+    for model_name in fallback_models:
+        try:
+            fallback_llm = ChatGoogleGenerativeAI(
+                model=model_name,
+                google_api_key=api_key,
+                max_output_tokens=65536,
+                max_retries=0,
+                response_mime_type="application/json",
+            )
+            response = fallback_llm.invoke(PROMPT)
+            break
+        except GoogleAPIError as fallback_exc:
+            fallback_error = fallback_exc
+    if response is None:
+        print(
+            "Gemini API quota is exhausted and no fallback model succeeded.\n"
+            "Check your API plan/billing and quota reset time. "
+            "Set GEMINI_MODEL to an available model in the task-1 .env file.\n"
+            f"Details: {fallback_error}",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+except GoogleAPIError as exc:
+    print(f"Gemini API request failed.\nDetails: {exc}", file=sys.stderr)
+    sys.exit(4)
+
+answer = response.text
+print("Type of response :", type(response).__name__)
+print("Answer           :", answer)
 print("Token usage      :", response.usage_metadata)
+
+output_path = env_path.parent / "sankranthi_pongal_2027_analysis.json"
+clean_answer = re.sub(r"^\s*```(?:json)?\s*", "", answer or "", flags=re.IGNORECASE)
+clean_answer = re.sub(r"\s*```\s*$", "", clean_answer)
+
+try:
+    json.loads(clean_answer)
+    output_path.write_text(clean_answer, encoding="utf-8")
+    print(f"Output saved to: {output_path}")
+except json.JSONDecodeError:
+    output_path.write_text(answer or "", encoding="utf-8")
+    print(
+        f"Warning: model output was not valid JSON. Raw output saved to {output_path}",
+        file=sys.stderr,
+    )

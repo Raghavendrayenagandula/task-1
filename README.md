@@ -155,9 +155,8 @@ GOOGLE_API_KEY=your_actual_google_gemini_api_key_here
 Run the Python script from your terminal:
 
 ```bash
-python main.py
+python simple_tut.py
 ```
-*(Note: If your script file has a different filename in the repository, replace `main.py` with that filename.)*
 
 ### Saving Output Directly to a JSON File
 Because the output is designed to be a massive, machine-readable JSON payload (up to 65,536 tokens), you can pipe or modify the script to save `response.content` directly to disk:
